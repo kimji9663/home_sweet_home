@@ -197,7 +197,7 @@
   <div id="storyText"></div>
   <div id="storyBtns"></div>
 </div>
-<button id="bgmBtn" aria-pressed="false" title="배경음악 끄기/켜기">
+<button id="bgmBtn" aria-pressed="false" title="소리(배경음악·효과음) 끄기/켜기">
   <!-- 픽셀 스피커 아이콘: 소리 켜짐이면 물결, 꺼짐이면 X -->
   <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
     <rect x="1" y="6" width="3" height="4"/><rect x="4" y="5" width="1" height="6"/>
@@ -208,7 +208,7 @@
       <rect x="11" y="9" width="1" height="1"/><rect x="10" y="10" width="1" height="1"/><rect x="14" y="5" width="1" height="1"/>
       <rect x="13" y="6" width="1" height="1"/><rect x="13" y="9" width="1" height="1"/><rect x="14" y="10" width="1" height="1"/></g>
   </svg>
-  <span id="bgmLabel">BGM ON</span>
+  <span id="bgmLabel">SOUND ON</span>
 </button>
 <div id="status">scene.glb 불러오는 중…</div>
 <div id="tooltip"></div>
@@ -386,6 +386,7 @@ class Furniture {
     this.state = 'dropping';
     this.t = -delay;
     this.landed = false;
+    this.appeared = false;                       // 효과음: 나타나는 순간 한 번
     this.spin = (Math.random() - 0.5) * 1.5;    // 떨어지면서 살짝 돌다가 제자리로
   }
 
@@ -393,6 +394,7 @@ class Furniture {
     if (!this.present) return;
     this.state = 'lifting';
     this.t = -delay;
+    this.liftSfx = false;
   }
 
   hop() {
@@ -411,6 +413,7 @@ class Furniture {
     if (this.state === 'dropping') {
       if (t < 0) { this.group.visible = false; return; }
       this.group.visible = true;
+      if (!this.appeared) { this.appeared = true; if (unroll) sfx.unroll(); }
       if (unroll) {
         const k = Math.min(t / UNROLL, 1);
         sxz = Math.max(easeOutBack(k), 0.001);
@@ -421,7 +424,7 @@ class Furniture {
         sy = 1 + 0.15 * k;                       // 떨어질수록 세로로 늘어남
         rot = this.spin * (1 - k) ** 2;
       } else {
-        if (!this.landed) { this.landed = true; spawnDust(this.base, this.radius); }
+        if (!this.landed) { this.landed = true; spawnDust(this.base, this.radius); sfx.thud(this.radius); }
         const s = (t - FALL) / SETTLE;
         if (s >= 1) this.finish('placed');
         else ({ y, sy } = settle(s));
@@ -438,6 +441,7 @@ class Furniture {
       }
     } else if (this.state === 'lifting') {
       if (t < 0) return;
+      if (!this.liftSfx) { this.liftSfx = true; sfx.lift(); }
       const k = t / LIFT;
       if (k >= 1) { this.finish('hidden'); return; }
       if (unroll) {
@@ -1179,6 +1183,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const item = pick(e);
   if (!item) return;
   item.hop();
+  if (item.def.id === 'cat') sfx.meow(); else sfx.hop();
   if (item.def.id === 'cat') { wag = 1.5; infoEl.textContent = '고양이: 냥! 🐾'; }
   else infoEl.textContent = `${item.def.label}: ${item.def.info}`;
 });
@@ -1261,6 +1266,7 @@ const periodName = (h) => (h < 11 ? '아침' : h < 14 ? '점심' : h < 17.5 ? '�
 let lastHour = -1, lastClock = '';
 function applyTimeOfDay() {
   if (!overview || hour === lastHour) return;
+  if (lastHour >= 0 && lastHour < 20 && hour >= 20) sfx.lightSwitch();   // 밤 8시가 되면 천장 불 딸깍
   lastHour = hour;
   const s = sampleSky(hour);
   sun.color.copy(s.sun);
@@ -1380,7 +1386,7 @@ const screenCanvas = Object.assign(document.createElement('canvas'), { width: SC
 const screenTex = new THREE.CanvasTexture(screenCanvas);
 screenTex.colorSpace = THREE.SRGBColorSpace;
 const CHECKLIST = ['carpet', 'desk', 'computer', 'table', 'plant', 'cabinet', 'cat'];
-let screenMat = null, screenLevel = 0, screenDirty = true;
+let screenMat = null, screenLevel = 0, screenDirty = true, screenTarget = 0;
 
 function setupScreen(root) {
   const d = root.getObjectByName('moniter_display');
@@ -1442,6 +1448,8 @@ function updateScreen(dt) {
   if (screenDirty) { drawScreen(); screenDirty = false; }
   const pc = items.get('computer');
   const target = pc && pc.present && pc.state !== 'dropping' ? 1 : 0;   // 착지한 뒤에 켜짐
+  if (target === 1 && screenTarget === 0) sfx.boot();
+  screenTarget = target;
   screenLevel += (target - screenLevel) * Math.min(dt * 3, 1);
   const flicker = screenLevel > 0.02 && screenLevel < 0.95 ? 0.7 + 0.3 * Math.random() : 1;
   screenMat.emissiveIntensity = screenLevel * flicker;
@@ -1494,7 +1502,7 @@ function setButtons(list) {
     const b = document.createElement('button');
     b.textContent = label;
     if (cls) b.className = cls === true ? 'secondary' : cls;
-    b.onclick = fn;
+    b.onclick = () => { sfx.click(); fn(); };
     storyBtnsEl.appendChild(b);
   }
 }
@@ -1520,7 +1528,7 @@ function advance() {
   const wait = Math.max(HOUR_TWEEN, delay + FALL + SETTLE + 0.3);
   setTimeout(() => {
     if (token !== storyToken) return;
-    if (s.items.includes('cat')) wag = 1.5;   // 마지막 식구 꼬리 살랑
+    if (s.items.includes('cat')) { wag = 1.5; sfx.meow(); }   // 마지막 식구 꼬리 살랑
     showButtons();
   }, wait * 1000);
 }
@@ -1662,7 +1670,7 @@ function syncBgm() {
   const btn = $('bgmBtn');
   btn.classList.toggle('muted', bgmMuted);
   btn.setAttribute('aria-pressed', String(bgmMuted));
-  $('bgmLabel').textContent = bgmMuted ? 'BGM OFF' : 'BGM ON';
+  $('bgmLabel').textContent = bgmMuted ? 'SOUND OFF' : 'SOUND ON';
 
   clearTimeout(bgmSuspendTimer);
   if (wantBgm()) {
@@ -1686,6 +1694,107 @@ $('bgmBtn').onclick = () => {
 const unlockBgm = () => { if (wantBgm() && (!actx || actx.state !== 'running')) syncBgm(); };
 window.addEventListener('pointerdown', unlockBgm);
 window.addEventListener('keydown', unlockBgm);
+
+// ---------------------------------------------------------------------------
+// 효과음: 소리 파일 없이 Web Audio 로 합성한 8비트 느낌의 소리
+//   배경음악과 같은 SOUND 버튼으로 함께 켜고 끔 (room 에서만, 소리가 허용된 뒤에만 남)
+// ---------------------------------------------------------------------------
+const SFX_VOLUME = 0.5;   // 효과음 전체 볼륨 (0~1)
+let sfxGain = null, noiseBuf = null;
+
+function sfxReady() {
+  if (bgmMuted || route !== 'room' || !actx || actx.state !== 'running') return false;
+  if (!sfxGain) {
+    sfxGain = actx.createGain();
+    sfxGain.gain.value = SFX_VOLUME;
+    sfxGain.connect(actx.destination);
+    noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);   // 1초짜리 백색 소음 (쿵·쉭 소리 재료)
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return true;
+}
+
+// 음 하나. freqs: [[시간(초), 주파수(Hz)], ...] 로 음높이를 미끄러뜨림
+function tone({ type = 'square', freqs, dur, vol = 0.2, at = 0, filter = null, vibrato = 0 }) {
+  const t0 = actx.currentTime + at;
+  const osc = actx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freqs[0][1], t0);
+  for (const [t, f] of freqs.slice(1)) osc.frequency.exponentialRampToValueAtTime(f, t0 + t);
+  if (vibrato) {   // 음 떨림 (고양이 울음)
+    const lfo = actx.createOscillator(), depth = actx.createGain();
+    lfo.frequency.value = vibrato;
+    depth.gain.value = freqs[0][1] * 0.04;
+    lfo.connect(depth).connect(osc.frequency);
+    lfo.start(t0); lfo.stop(t0 + dur);
+  }
+  const g = actx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  let node = osc;
+  if (filter) {
+    const f = actx.createBiquadFilter();
+    f.type = filter.type; f.frequency.value = filter.freq; f.Q.value = filter.Q ?? 1;
+    node.connect(f); node = f;
+  }
+  node.connect(g).connect(sfxGain);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+
+// 걸러 낸 소음. from → to 로 필터 주파수를 움직임
+function noise({ dur, vol = 0.3, at = 0, type = 'lowpass', from = 800, to = null, Q = 1 }) {
+  const t0 = actx.currentTime + at;
+  const src = actx.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = actx.createBiquadFilter();
+  f.type = type; f.Q.value = Q;
+  f.frequency.setValueAtTime(from, t0);
+  if (to) f.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  const g = actx.createGain();
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(f).connect(g).connect(sfxGain);
+  src.start(t0, Math.random() * 0.5); src.stop(t0 + dur + 0.02);
+}
+
+const sfx = {
+  // 가구 착지 '쿵' (클수록 낮게)
+  thud(size = 0.5) {
+    if (!sfxReady()) return;
+    const k = THREE.MathUtils.clamp(size, 0.2, 1.2);
+    tone({ type: 'sine', freqs: [[0, 170 - k * 50], [0.18, 40]], dur: 0.22, vol: 2.5 });
+    tone({ freqs: [[0, 110 - k * 20], [0.08, 55]], dur: 0.1, vol: 0.4 });
+    noise({ dur: 0.09, vol: 1.25, from: 1200, to: 200 });
+  },
+  // 카펫 펼침 '촤르륵'
+  unroll() { if (sfxReady()) noise({ dur: 0.55, vol: 2.7, type: 'bandpass', from: 300, to: 2600, Q: 0.8 }); },
+  // 가구 클릭 점프 '뾱'
+  hop() { if (sfxReady()) tone({ freqs: [[0, 330], [0.09, 700]], dur: 0.12, vol: 0.25 }); },
+  // 가구 빼기 '휘익~' (내려가는 음)
+  lift() { if (sfxReady()) tone({ freqs: [[0, 700], [0.2, 200]], dur: 0.22, vol: 0.22 }); },
+  // 고양이 '냐옹'
+  meow() {
+    if (!sfxReady()) return;
+    tone({ type: 'sawtooth', freqs: [[0, 520], [0.12, 860], [0.42, 460]], dur: 0.45, vol: 0.45,
+           filter: { type: 'bandpass', freq: 1300, Q: 1.2 }, vibrato: 7 });
+  },
+  // 버튼 '틱'
+  click() { if (sfxReady()) tone({ freqs: [[0, 1200], [0.03, 900]], dur: 0.05, vol: 0.15 }); },
+  // 모니터 켜짐 '삐빅'
+  boot() {
+    if (!sfxReady()) return;
+    tone({ freqs: [[0, 660], [0.08, 660]], dur: 0.09, vol: 0.2 });
+    tone({ freqs: [[0, 990], [0.1, 990]], dur: 0.14, vol: 0.2, at: 0.1 });
+  },
+  // 천장 불 스위치 '딸깍'
+  lightSwitch() {
+    if (!sfxReady()) return;
+    noise({ dur: 0.03, vol: 0.25, type: 'highpass', from: 2500 });
+    noise({ dur: 0.04, vol: 0.2, type: 'highpass', from: 1800, at: 0.07 });
+  },
+};
 
 window.addEventListener('hashchange', syncBgm);
 showRoute();
